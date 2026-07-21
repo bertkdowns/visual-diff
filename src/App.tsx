@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react'
 import {
   Background,
   Controls,
@@ -10,6 +10,10 @@ import {
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import './App.css'
+import { ChangedStructureGraph } from './ChangedStructureGraph'
+import { SourceDiffDialog } from './SourceDiffDialog'
+import { LazyGitDiffViewer } from './LazyGitDiffViewer'
+import { declarationExpansionChain, declarationIdsInSubtree } from './declaration-visibility'
 import type { ChangeKind, DeclarationNode, FileComparison, RevisionComparison, SyntaxSnapshot } from './model'
 
 const changeColor: Record<ChangeKind, string> = {
@@ -23,8 +27,17 @@ type PositionedNode = Node<{ label: React.ReactNode; declaration: DeclarationNod
 
 function paneGraph(snapshot: SyntaxSnapshot, expanded: Set<string>) {
   const byId = new Map(snapshot.nodes.map((node) => [node.id, node]))
-  const hidden = new Set<string>()
+  const relevant = new Set<string>()
   for (const node of snapshot.nodes) {
+    if (node.kind !== 'file' && node.change === 'unchanged' && !node.relocated) continue
+    let current: DeclarationNode | undefined = node
+    while (current) {
+      relevant.add(current.id)
+      current = current.parentId ? byId.get(current.parentId) : undefined
+    }
+  }
+  const hidden = new Set<string>()
+  for (const node of snapshot.nodes.filter((candidate) => relevant.has(candidate.id))) {
     let parentId = node.parentId
     while (parentId) {
       const parent = byId.get(parentId)
@@ -33,7 +46,7 @@ function paneGraph(snapshot: SyntaxSnapshot, expanded: Set<string>) {
     }
   }
 
-  const visible = snapshot.nodes.filter((node) => !hidden.has(node.id))
+  const visible = snapshot.nodes.filter((node) => relevant.has(node.id) && !hidden.has(node.id))
   const nodes: PositionedNode[] = visible.map((declaration, index) => {
     let depth = 0
     let parentId = declaration.parentId
@@ -56,7 +69,6 @@ function paneGraph(snapshot: SyntaxSnapshot, expanded: Set<string>) {
             </div>
             <span>{declaration.kind} · L{declaration.startLine}-{declaration.endLine}</span>
             {declaration.collapsed && <small>{expanded.has(declaration.id) ? 'click node to collapse' : 'click node to expand unchanged subtree'}</small>}
-            {declaration.hunks[0] && <pre>{declaration.hunks.flatMap((hunk) => hunk.lines).slice(0, 8).join('\n')}</pre>}
           </div>
         ),
       },
@@ -86,7 +98,7 @@ function syncViewport(viewport: Viewport, sourceNodes: PositionedNode[], targetN
   return { ...viewport, y: viewport.y + (anchor.position.y - counterpart.position.y) * viewport.zoom }
 }
 
-function SnapshotPane({ title, snapshot, graph, viewport, onViewport, onFocus, onSelect, onToggle }: {
+function SnapshotPane({ title, snapshot, graph, viewport, onViewport, onFocus, onSelect, onInspect, onToggle }: {
   title: string
   snapshot: SyntaxSnapshot
   graph: ReturnType<typeof paneGraph>
@@ -94,12 +106,15 @@ function SnapshotPane({ title, snapshot, graph, viewport, onViewport, onFocus, o
   onViewport: (viewport: Viewport) => void
   onFocus: (node: DeclarationNode | null) => void
   onSelect: (node: DeclarationNode) => void
-  onToggle: (id: string) => void
+  onInspect: (node: DeclarationNode) => void
+  onToggle: (id: string, snapshot: SyntaxSnapshot) => void
 }) {
   const handleEnter: NodeMouseHandler<PositionedNode> = (_event, node) => onFocus(node.data.declaration)
   const handleClick: NodeMouseHandler<PositionedNode> = (_event, node) => {
-    onSelect(node.data.declaration)
-    if (node.data.declaration.collapsed) onToggle(node.id)
+    const declaration = node.data.declaration
+    if (declaration.change !== 'unchanged' && declaration.hunks.length > 0) onInspect(declaration)
+    else onSelect(declaration)
+    if (declaration.collapsed) onToggle(node.id, snapshot)
   }
 
   return (
@@ -134,12 +149,15 @@ function App() {
   const [summary, setSummary] = useState<RevisionComparison | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [comparison, setComparison] = useState<FileComparison | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [sessionError, setSessionError] = useState<string | null>(null)
+  const [comparisonError, setComparisonError] = useState<string | null>(null)
   const [baseViewport, setBaseViewport] = useState<Viewport>({ x: 0, y: 0, zoom: 0.8 })
   const [targetViewport, setTargetViewport] = useState<Viewport>({ x: 0, y: 0, zoom: 0.8 })
   const [focused, setFocused] = useState<DeclarationNode | null>(null)
   const [showAllLinks, setShowAllLinks] = useState(false)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  const [sidebarWidth, setSidebarWidth] = useState(250)
+  const [inspectedDeclaration, setInspectedDeclaration] = useState<DeclarationNode | null>(null)
 
   useEffect(() => {
     fetch('/api/session')
@@ -148,13 +166,15 @@ function App() {
         setSummary(value)
         setSelectedId(value.initialFileId ?? value.files.find((file) => file.supported)?.id ?? value.files[0]?.id ?? null)
       })
-      .catch((reason) => setError(String(reason)))
+      .catch((reason) => setSessionError(String(reason)))
   }, [])
 
   useEffect(() => {
     if (!selectedId) return
     const controller = new AbortController()
     setComparison(null)
+    setComparisonError(null)
+    setInspectedDeclaration(null)
     setFocused(null)
     setExpanded(new Set())
     setBaseViewport({ x: 0, y: 0, zoom: 0.8 })
@@ -166,7 +186,9 @@ function App() {
       })
       .then(setComparison)
       .catch((reason) => {
-        if (!(reason instanceof DOMException && reason.name === 'AbortError')) setError(String(reason))
+        if (!(reason instanceof DOMException && reason.name === 'AbortError')) {
+          setComparisonError(reason instanceof Error ? reason.message : String(reason))
+        }
       })
     return () => controller.abort()
   }, [selectedId])
@@ -180,13 +202,30 @@ function App() {
     [comparison, expanded],
   )
 
-  function toggleNode(id: string) {
+  function toggleNode(id: string, snapshot: SyntaxSnapshot) {
     setExpanded((current) => {
       const next = new Set(current)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
+      if (next.has(id)) declarationIdsInSubtree(snapshot.nodes, id).forEach((nodeId) => next.delete(nodeId))
+      else declarationExpansionChain(snapshot.nodes, id).forEach((nodeId) => next.add(nodeId))
       return next
     })
+  }
+
+  function resizeSidebar(clientX: number) {
+    const maximum = Math.max(180, window.innerWidth * 0.8)
+    setSidebarWidth(Math.min(maximum, Math.max(180, clientX)))
+  }
+
+  function handleResizePointer(event: PointerEvent<HTMLDivElement>) {
+    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
+    resizeSidebar(event.clientX)
+  }
+
+  function handleResizeKey(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home') return
+    event.preventDefault()
+    if (event.key === 'Home') setSidebarWidth(250)
+    else setSidebarWidth((width) => Math.min(window.innerWidth * 0.8, Math.max(180, width + (event.key === 'ArrowRight' ? 16 : -16))))
   }
 
   function moveBase(next: Viewport) {
@@ -210,11 +249,11 @@ function App() {
     else setBaseViewport((viewport) => ({ ...viewport, y: 250 - counterpart.position.y * viewport.zoom }))
   }
 
-  if (error) return <main className="fatal"><h1>Syntax Diff</h1><p>{error}</p></main>
+  if (sessionError) return <main className="fatal"><h1>Syntax Diff</h1><p>{sessionError}</p></main>
   if (!summary) return <main className="loading">Reading Git revisions…</main>
 
   const linkCount = comparison?.kind === 'graph'
-    ? comparison.base.nodes.filter((node) => node.correspondenceId).length
+    ? baseGraph.nodes.filter((node) => node.data.declaration.correspondenceId).length
     : 0
   const correspondenceLines = comparison?.kind === 'graph' ? baseGraph.nodes.flatMap((node) => {
     const counterpartId = node.data.declaration.correspondenceId
@@ -229,36 +268,55 @@ function App() {
   }) : []
 
   return (
-    <main className="app-shell">
+    <main className="app-shell" style={{ '--sidebar-width': `${sidebarWidth}px` } as CSSProperties}>
       <header className="topbar">
         <div><p>SYNTAX DIFF</p><h1>{summary.files.length} changed {summary.files.length === 1 ? 'file' : 'files'}</h1></div>
         <div className="revision-pair"><code>{summary.base.slice(0, 10)}</code><span>to</span><code>{summary.target.slice(0, 10)}</code></div>
         <div className="legend"><span><i className="added" />+ added</span><span><i className="removed" />- removed</span><span><i className="unchanged" />= unchanged</span></div>
       </header>
-      <aside className="file-nav" aria-label="Changed files">
-        {summary.files.map((file) => (
-          <button className={file.id === selectedId ? 'selected' : ''} key={file.id} onClick={() => setSelectedId(file.id)}>
-            <span>{file.newPath ?? file.oldPath}</span>
-            <small>{file.supported ? file.status : 'unsupported'}</small>
-          </button>
-        ))}
-      </aside>
-      <section className="workspace">
+      <div className="sidebar" onClickCapture={(event) => {
+        if (!(event.target as Element).closest('.sidebar-resizer')) setSidebarWidth((width) => Math.max(width, window.innerWidth * 0.6))
+      }}>
+        <ChangedStructureGraph files={summary.files} selectedId={selectedId} onSelectFile={setSelectedId} />
+        <div
+          className="sidebar-resizer"
+          role="separator"
+          aria-label="Resize changed structure graph"
+          aria-orientation="vertical"
+          aria-valuemin={180}
+          aria-valuemax={Math.round(typeof window === 'undefined' ? 720 : window.innerWidth * 0.8)}
+          aria-valuenow={Math.round(sidebarWidth)}
+          tabIndex={0}
+          onPointerDown={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
+          onPointerMove={handleResizePointer}
+          onPointerUp={(event) => event.currentTarget.releasePointerCapture(event.pointerId)}
+          onKeyDown={handleResizeKey}
+        />
+      </div>
+      <section className="workspace" onClickCapture={() => setSidebarWidth((width) => Math.min(width, Math.max(180, window.innerWidth * 0.2)))}>
         <div className="workspace-tools">
           <span>{comparison ? `${linkCount} exact correspondences` : 'Parsing selected file…'}</span>
           <button type="button" aria-pressed={showAllLinks} onClick={() => setShowAllLinks((value) => !value)}>All links</button>
         </div>
-        {comparison && comparison.kind !== 'graph' && <div className="fallback"><h2>{comparison.kind}</h2><p>{comparison.message}</p>{comparison.kind === 'tooLarge' && <pre>{comparison.hunks.flatMap((hunk) => hunk.lines).slice(0, 80).join('\n')}</pre>}</div>}
+        {comparisonError && <div className="viewport-error" role="alert"><h2>Could not compare this file</h2><p>{comparisonError}</p><small>Select another changed file to continue.</small></div>}
+        {comparison?.kind === 'sourceDiff' && <section className="source-diff-viewport" aria-label="File source diff"><LazyGitDiffViewer oldFile={comparison.oldFile} newFile={comparison.newFile} hunks={comparison.hunks} /></section>}
+        {comparison && comparison.kind !== 'graph' && comparison.kind !== 'sourceDiff' && <div className="fallback"><h2>{comparison.kind}</h2><p>{comparison.message}</p>{comparison.kind === 'tooLarge' && <pre>{comparison.hunks.flatMap((hunk) => hunk.lines).slice(0, 80).join('\n')}</pre>}</div>}
         {comparison?.kind === 'graph' && (
           <div className="linked-view">
-            <SnapshotPane title="BASE" snapshot={comparison.base} graph={baseGraph} viewport={baseViewport} onViewport={moveBase} onFocus={setFocused} onSelect={selectDeclaration} onToggle={toggleNode} />
-            <SnapshotPane title="TARGET" snapshot={comparison.target} graph={targetGraph} viewport={targetViewport} onViewport={moveTarget} onFocus={setFocused} onSelect={selectDeclaration} onToggle={toggleNode} />
+            <SnapshotPane title="BASE" snapshot={comparison.base} graph={baseGraph} viewport={baseViewport} onViewport={moveBase} onFocus={setFocused} onSelect={selectDeclaration} onInspect={setInspectedDeclaration} onToggle={toggleNode} />
+            <SnapshotPane title="TARGET" snapshot={comparison.target} graph={targetGraph} viewport={targetViewport} onViewport={moveTarget} onFocus={setFocused} onSelect={selectDeclaration} onInspect={setInspectedDeclaration} onToggle={toggleNode} />
             {correspondenceLines.length > 0 && <svg className="correspondence-overlay" aria-label="Visible node correspondences">
               {correspondenceLines.map((line) => <line key={line.id} x1="49%" x2="51%" y1={line.baseY} y2={line.targetY} />)}
             </svg>}
           </div>
         )}
       </section>
+      {inspectedDeclaration && comparison?.kind === 'graph' && <SourceDiffDialog
+        node={inspectedDeclaration}
+        base={comparison.base.path ? { fileName: comparison.base.path, content: comparison.base.content } : null}
+        target={comparison.target.path ? { fileName: comparison.target.path, content: comparison.target.content } : null}
+        onClose={() => setInspectedDeclaration(null)}
+      />}
     </main>
   )
 }

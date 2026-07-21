@@ -31,7 +31,7 @@ export function createGitRevisionSource(repository: string): RevisionSource {
     },
     async readHunks(file: ChangedFile, base: string, target: string) {
       const paths = [...new Set([file.oldPath, file.newPath].filter((path): path is string => path !== null))]
-      const diff = execFileSync('git', ['diff', '--no-color', '--no-ext-diff', '--unified=0', base, target, '--', ...paths], {
+      const diff = execFileSync('git', ['diff', '--no-color', '--no-ext-diff', '--unified=3', base, target, '--', ...paths], {
         cwd: repository,
         encoding: 'utf8',
       })

@@ -9,6 +9,8 @@ export type ChangedFile = {
   newPath: string | null
   supported: boolean
   similarity?: number
+  linesAdded?: number | null
+  linesDeleted?: number | null
 }
 
 export type RevisionComparison = {
@@ -47,8 +49,11 @@ export type SyntaxSnapshot = {
   absent: boolean
   warning: string | null
   errors: Array<{ startLine: number; endLine: number }>
+  content: string
   nodes: DeclarationNode[]
 }
+
+export type SourceFile = { fileName: string; content: string }
 
 export type GraphComparison = {
   kind: 'graph'
@@ -58,9 +63,16 @@ export type GraphComparison = {
 }
 
 export type FileComparison = GraphComparison | {
-  kind: 'unsupported' | 'binary'
+  kind: 'binary'
   file: ChangedFile
   message: string
+} | {
+  kind: 'sourceDiff'
+  reason: 'unsupported'
+  file: ChangedFile
+  oldFile: SourceFile | null
+  newFile: SourceFile | null
+  hunks: SourceHunk[]
 } | {
   kind: 'tooLarge'
   file: ChangedFile

@@ -31,7 +31,7 @@ describe('compareFile', () => {
   it('corresponds exact declarations and classifies a new declaration as added', async () => {
     const compareFile = createFileComparator(source(
       'export function greet() { return "hello" }\n',
-      'export const answer = 42\nexport function greet() { return "hello" }\n',
+      'export function answer() { return 42 }\nexport function greet() { return "hello" }\n',
     ))
 
     const result = await compareFile(file, 'base', 'target')
@@ -43,7 +43,7 @@ describe('compareFile', () => {
     const answer = result.target.nodes.find((node) => node.label === 'answer')
     expect(baseGreet).toMatchObject({ change: 'unchanged', correspondenceId: targetGreet?.id, relocated: false })
     expect(targetGreet).toMatchObject({ change: 'unchanged', correspondenceId: baseGreet?.id })
-    expect(answer).toMatchObject({ kind: 'lexical_declaration', change: 'added', correspondenceId: null })
+    expect(answer).toMatchObject({ kind: 'function_declaration', change: 'added', correspondenceId: null })
   })
 
   it('attaches Git source hunks without corresponding edited declarations', async () => {
@@ -86,7 +86,7 @@ describe('compareFile', () => {
     })
   })
 
-  it('parses Python classes, nested functions, imports, and added functions', async () => {
+  it('projects Python classes and functions without imports or assignments', async () => {
     const pythonFile: ChangedFile = {
       id: 'example.py', status: 'modified', oldPath: 'example.py', newPath: 'example.py', supported: true,
     }
@@ -100,5 +100,52 @@ describe('compareFile', () => {
     expect(result.target.nodes.find((node) => node.label === 'Greeter')).toMatchObject({ kind: 'class_definition', change: 'unchanged' })
     expect(result.target.nodes.find((node) => node.label === 'greet')).toMatchObject({ kind: 'function_definition', change: 'unchanged' })
     expect(result.target.nodes.find((node) => node.label === 'answer')).toMatchObject({ kind: 'function_definition', change: 'added' })
+    expect(result.target.nodes.some((node) => node.kind === 'import_statement' || node.kind === 'assignment')).toBe(false)
+  })
+
+  it('projects TypeScript callable variables and class methods but not ordinary variables', async () => {
+    const target = [
+      'const Component = () => null',
+      'const ordinaryValue = 42',
+      'class Store {',
+      '  undo = () => true',
+      '  count = 0',
+      '  reset() { return true }',
+      '}',
+      '',
+    ].join('\n')
+    const compareFile = createFileComparator(source('', target))
+
+    const result = await compareFile(file, 'base', 'target')
+
+    expect(result.kind).toBe('graph')
+    if (result.kind !== 'graph') return
+    expect(result.target.nodes.map((node) => node.label)).toEqual(expect.arrayContaining(['Component', 'Store', 'undo', 'reset']))
+    expect(result.target.nodes.find((node) => node.label === 'Component')?.kind).toBe('callable_declaration')
+    expect(result.target.nodes.find((node) => node.label === 'undo')?.kind).toBe('callable_method')
+    expect(result.target.nodes.map((node) => node.label)).not.toEqual(expect.arrayContaining(['ordinaryValue', 'count']))
+    expect(result.target.nodes.some((node) => node.kind === 'lexical_declaration' || node.kind === 'variable_declarator')).toBe(false)
+  })
+
+  it('returns a source diff for unsupported text files', async () => {
+    const markdown: ChangedFile = {
+      id: 'README.md', status: 'modified', oldPath: 'README.md', newPath: 'README.md', supported: false,
+    }
+    const hunk = { oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ['-Before', '+After'] }
+    const revisionSource: RevisionSource = {
+      async readBlob(revision) { return Buffer.from(revision === 'base' ? 'Before\n' : 'After\n') },
+      async readHunks() { return [hunk] },
+    }
+
+    const result = await createFileComparator(revisionSource)(markdown, 'base', 'target')
+
+    expect(result).toEqual({
+      kind: 'sourceDiff',
+      reason: 'unsupported',
+      file: markdown,
+      oldFile: { fileName: 'README.md', content: 'Before\n' },
+      newFile: { fileName: 'README.md', content: 'After\n' },
+      hunks: [hunk],
+    })
   })
 })

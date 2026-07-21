@@ -66,6 +66,20 @@ function declarationLabel(node: SyntaxNode) {
   return node.type
 }
 
+function isProjectedDeclaration(node: SyntaxNode, config: LanguageConfig) {
+  if (config.declarationKinds.has(node.type)) return true
+  if (config.id === 'python') return false
+  if (node.type !== 'variable_declarator' && node.type !== 'public_field_definition') return false
+  const value = node.childForFieldName('value')
+  return value?.type === 'arrow_function' || value?.type === 'function_expression' || value?.type === 'generator_function'
+}
+
+function projectedKind(node: SyntaxNode) {
+  if (node.type === 'variable_declarator') return 'callable_declaration'
+  if (node.type === 'public_field_definition') return 'callable_method'
+  return node.type
+}
+
 function parseSnapshot(source: string, config: LanguageConfig, side: 'base' | 'target') {
   const parser = new Parser()
   parser.setLanguage(config.language)
@@ -76,7 +90,7 @@ function parseSnapshot(source: string, config: LanguageConfig, side: 'base' | 't
 
   function visit(node: SyntaxNode, parentId: string | null, siblingIndex: number) {
     if (node.isError || node.isMissing) errors.push({ startLine: node.startPosition.row + 1, endLine: node.endPosition.row + 1 })
-    const isDeclaration = config.declarationKinds.has(node.type)
+    const isDeclaration = isProjectedDeclaration(node, config)
     const id = isDeclaration ? `${side}:${node.startIndex}:${node.endIndex}:${node.type}` : null
     const nextParent = id ?? parentId
 
@@ -85,7 +99,7 @@ function parseSnapshot(source: string, config: LanguageConfig, side: 'base' | 't
       declarations.push({
         id,
         parentId,
-        kind: node.type,
+        kind: projectedKind(node),
         label: declarationLabel(node),
         startLine: node.startPosition.row + 1,
         endLine: node.endPosition.row + 1,
@@ -100,7 +114,7 @@ function parseSnapshot(source: string, config: LanguageConfig, side: 'base' | 't
 
     let declarationSibling = 0
     node.namedChildren.forEach((child) => {
-      const childIsDeclaration = config.declarationKinds.has(child.type)
+      const childIsDeclaration = isProjectedDeclaration(child, config)
       visit(child, nextParent, childIsDeclaration ? declarationSibling++ : siblingIndex)
     })
   }
@@ -223,8 +237,6 @@ function classifySnapshots(base: ParsedDeclaration[], target: ParsedDeclaration[
 
 export function createFileComparator(source: RevisionSource, limits = { bytes: 1024 * 1024, nodes: 25_000 }) {
   return async function compareFile(file: ChangedFile, baseRevision: string, targetRevision: string): Promise<FileComparison> {
-    if (!file.supported) return { kind: 'unsupported', file, message: 'No TypeScript grammar is configured for this file.' }
-
     const [baseBuffer, targetBuffer] = await Promise.all([
       file.oldPath ? source.readBlob(baseRevision, file.oldPath) : Promise.resolve(Buffer.alloc(0)),
       file.newPath ? source.readBlob(targetRevision, file.newPath) : Promise.resolve(Buffer.alloc(0)),
@@ -232,16 +244,26 @@ export function createFileComparator(source: RevisionSource, limits = { bytes: 1
     if (baseBuffer.includes(0) || targetBuffer.includes(0)) return { kind: 'binary', file, message: 'Binary files cannot be parsed as syntax.' }
     const hunks = await source.readHunks(file, baseRevision, targetRevision)
     if (baseBuffer.length > limits.bytes || targetBuffer.length > limits.bytes) return { kind: 'tooLarge', file, message: `File exceeds the ${limits.bytes} byte safety limit.`, hunks }
+    const baseContent = baseBuffer.toString('utf8')
+    const targetContent = targetBuffer.toString('utf8')
+    if (!file.supported) return {
+      kind: 'sourceDiff',
+      reason: 'unsupported',
+      file,
+      oldFile: file.oldPath ? { fileName: file.oldPath, content: baseContent } : null,
+      newFile: file.newPath ? { fileName: file.newPath, content: targetContent } : null,
+      hunks,
+    }
 
     const baseLanguage = languageForPath(file.oldPath)
     const targetLanguage = languageForPath(file.newPath)
-    const baseParsed = file.oldPath && baseLanguage ? parseSnapshot(baseBuffer.toString('utf8'), baseLanguage, 'base') : { declarations: [], count: 0, hasError: false, errors: [] }
-    const targetParsed = file.newPath && targetLanguage ? parseSnapshot(targetBuffer.toString('utf8'), targetLanguage, 'target') : { declarations: [], count: 0, hasError: false, errors: [] }
+    const baseParsed = file.oldPath && baseLanguage ? parseSnapshot(baseContent, baseLanguage, 'base') : { declarations: [], count: 0, hasError: false, errors: [] }
+    const targetParsed = file.newPath && targetLanguage ? parseSnapshot(targetContent, targetLanguage, 'target') : { declarations: [], count: 0, hasError: false, errors: [] }
     if (baseParsed.count > limits.nodes || targetParsed.count > limits.nodes) return { kind: 'tooLarge', file, message: `File exceeds the ${limits.nodes} syntax-node safety limit.`, hunks }
 
     const nodes = classifySnapshots(baseParsed.declarations, targetParsed.declarations, hunks)
-    const base: SyntaxSnapshot = { revision: baseRevision, path: file.oldPath, absent: !file.oldPath, warning: baseParsed.hasError ? 'Tree-sitter recovered from syntax errors in this snapshot.' : null, errors: baseParsed.errors, nodes: nodes.base }
-    const target: SyntaxSnapshot = { revision: targetRevision, path: file.newPath, absent: !file.newPath, warning: targetParsed.hasError ? 'Tree-sitter recovered from syntax errors in this snapshot.' : null, errors: targetParsed.errors, nodes: nodes.target }
+    const base: SyntaxSnapshot = { revision: baseRevision, path: file.oldPath, absent: !file.oldPath, warning: baseParsed.hasError ? 'Tree-sitter recovered from syntax errors in this snapshot.' : null, errors: baseParsed.errors, content: baseContent, nodes: nodes.base }
+    const target: SyntaxSnapshot = { revision: targetRevision, path: file.newPath, absent: !file.newPath, warning: targetParsed.hasError ? 'Tree-sitter recovered from syntax errors in this snapshot.' : null, errors: targetParsed.errors, content: targetContent, nodes: nodes.target }
     return { kind: 'graph', file, base, target }
   }
 }

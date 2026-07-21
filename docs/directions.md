@@ -64,6 +64,11 @@ The grill-with-docs interview starts with the comparison model. Resolved terms b
 - 2026-07-21: Classified exact moved syntax as unchanged, with structural relocation shown separately.
 - 2026-07-21: Chose an all-changed-files navigator with one file rendered at a time; `--file` is an optional focus filter.
 - 2026-07-21: Initially limited parsing to TypeScript and TSX, then added Python declarations through the grammar registry while keeping unsupported changed files visible.
+- 2026-07-21: Raised the canvas projection to changed high-level declarations, excluding imports, ordinary assignments, and unaffected declaration leaves.
+- 2026-07-21: Added a collapsible changed-path graph containing only changed files and their ancestor folders.
+- 2026-07-21: Kept the application shell navigable when an individual file comparison request fails.
+- 2026-07-21: Replaced the filename list with the resizable changed-path graph and added recursive folder context actions and changed-file counts.
+- 2026-07-21: Moved declaration hunks into a standard side-by-side source dialog opened from changed graph nodes.
 - 2026-07-21: Chose semantic viewport synchronization using visible correspondence anchors and counterpart-focused selection.
 - 2026-07-21: Chose a declaration-level graph backed by complete-tree matching; lower-level syntax is not rendered as first-class nodes.
 - 2026-07-21: Chose compact inline source diffs inside changed declaration nodes; syntax-subtree expansion is deferred.

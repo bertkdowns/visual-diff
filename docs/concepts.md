@@ -51,6 +51,8 @@ Change classification is encoded redundantly with color, a compact `+`, `-`, or 
 
 The CLI discovers all files changed between the two revisions. The browser presents a changed-file navigator and renders one file's linked snapshot view at a time; `--file` remains an optional way to focus the initial result. The product does not combine the whole repository into one syntax graph.
 
+The browser also projects changed paths into a collapsible repository structure graph in the resizable left column. It contains changed files and only the ancestor folders required to locate them; unchanged files and unrelated folders are absent. Folder nodes show recursive changed-file counts and support recursive expansion/collapse. Selecting a file node opens its linked syntax view.
+
 Changed-file metadata is discovered eagerly, but supported files are parsed and matched on first selection. Results are cached in memory for the CLI session; resolved revisions are immutable, so no cache invalidation is needed within that session.
 
 After discovery, the browser keeps a compact repository summary visible and automatically loads the first supported changed file. An optional `--file` argument selects that navigator entry initially.
@@ -79,13 +81,13 @@ Exact subtree correspondence means a changed token also leaves each containing a
 
 ## Display Projection
 
-The matcher consumes complete Tree-sitter structure and tokens, but the default graph projects declarations only. Statements, expressions, punctuation, and other non-declaration syntax do not become first-class React Flow nodes; their changes must be summarized by the containing declaration.
+The matcher consumes complete Tree-sitter structure and tokens, but the default graph projects changed high-level declarations only. Statements, expressions, punctuation, imports, ordinary assignments, and unaffected declaration leaves do not become first-class React Flow nodes; their changes are summarized by the containing high-level declaration.
 
-For TypeScript, the projection contains symbol-bearing declarations at every nesting level: functions, classes, methods, fields, variables, type aliases, interfaces, enums, and namespaces. Import and export statements are also included, all beneath a file root.
+For TypeScript, the projection contains functions, classes, methods, callable arrow-function variables and fields, type aliases, interfaces, enums, and namespaces beneath a file root. Ordinary variables and imports are excluded.
 
-For Python, the projection contains imports, classes, functions, decorated definitions, and assignments at every nesting level beneath a file root.
+For Python, the projection contains classes and functions at every nesting level beneath a file root. Imports and assignments are excluded.
 
-When internal syntax changes, removed and added declaration nodes show a compact inline source diff for the affected body. Expanding a declaration into a lower-level syntax graph is a future feature rather than MVP scope.
+When internal syntax changes, removed and added high-level declarations open their attached Git hunks in a side-by-side source dialog with base/target line numbers; hunk text is not embedded in graph cards. Expanding a declaration into a lower-level syntax graph is a future feature rather than MVP scope.
 
 Conventional line-diff hunks provide display context, not node correspondence. Removed lines attach to their enclosing base declarations and added lines to their enclosing target declarations; hunk alignment never creates a cross-snapshot syntax identity link.
 

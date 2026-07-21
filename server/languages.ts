@@ -10,27 +10,17 @@ export type LanguageConfig = {
 const typeScriptDeclarations = new Set([
   'class_declaration',
   'enum_declaration',
-  'export_statement',
   'function_declaration',
   'generator_function_declaration',
-  'import_statement',
   'interface_declaration',
   'internal_module',
-  'lexical_declaration',
   'method_definition',
-  'public_field_definition',
   'type_alias_declaration',
-  'variable_declarator',
-  'variable_declaration',
 ])
 
 const pythonDeclarations = new Set([
-  'assignment',
   'class_definition',
-  'decorated_definition',
   'function_definition',
-  'import_from_statement',
-  'import_statement',
 ])
 
 export function languageForPath(path: string | null): LanguageConfig | null {

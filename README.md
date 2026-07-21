@@ -18,11 +18,15 @@ Use `--file src/example.ts` to focus an initially selected changed file, `--port
 ## MVP Behavior
 
 - Discovers all files changed between two directly resolved endpoint commits, including Git-detected renames.
-- Parses TypeScript, TSX, and Python lazily; unsupported, binary, and oversized files remain visible with explicit fallback states.
+- Uses a resizable repository-graph sidebar containing only changed files and their ancestor folders. Folder nodes show recursive changed-file and added/deleted-line counts and provide right-click `Expand all` / `Collapse all` actions; file nodes select the linked syntax comparison.
+- Parses TypeScript, TSX, and Python lazily. Unsupported text files open as standard split Git diffs; binary and oversized files remain visible with explicit fallback states.
 - Matches exact syntax with full-tree SHA-256 Merkle fingerprints. Edited declarations remain removed/added; exact moves are marked as structural relocation.
-- Projects nested symbols and import/export statements into separate base and target panes.
-- Collapses unchanged declaration subtrees, attaches Git source hunks to changed declarations, and synchronizes pane navigation through exact anchors.
+- Projects changed high-level symbols into separate base and target panes: functions, classes, methods, type declarations, and callable arrow-function members. Ordinary assignments, imports, and unaffected declaration leaves stay out of the canvas.
+- Opens changed declarations in a 95vw side-by-side Git hunk dialog with old/new line numbers and one shared horizontal scrollbar.
+- Collapses unchanged declaration subtrees, automatically expands single-child folder and declaration chains, attaches Git source hunks to changed declarations, and synchronizes pane navigation through exact anchors.
+- Gives focus to the repository graph or linked snapshot workspace when clicked, expanding them to at least 60vw or 80vw respectively.
 - Serves only on `127.0.0.1:41720` by default and fails clearly on port conflicts.
+- Keeps repository navigation available when an individual file comparison fails.
 
 ## Package
 

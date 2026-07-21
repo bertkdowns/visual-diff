@@ -50,9 +50,36 @@ function parseChangedFiles(output: string): ChangedFile[] {
   return files.sort((left, right) => Number(right.supported) - Number(left.supported) || left.id.localeCompare(right.id))
 }
 
+function parseLineStats(output: string) {
+  const fields = output.split('\0')
+  const stats = new Map<string, { linesAdded: number | null; linesDeleted: number | null }>()
+  for (let index = 0; index < fields.length - 1;) {
+    const field = fields[index++]
+    const firstTab = field.indexOf('\t')
+    const secondTab = field.indexOf('\t', firstTab + 1)
+    const added = field.slice(0, firstTab)
+    const deleted = field.slice(firstTab + 1, secondTab)
+    const embeddedPath = field.slice(secondTab + 1)
+    const values = { linesAdded: added === '-' ? null : Number(added), linesDeleted: deleted === '-' ? null : Number(deleted) }
+    if (embeddedPath) {
+      stats.set(embeddedPath, values)
+      continue
+    }
+    const oldPath = fields[index++]
+    const newPath = fields[index++]
+    stats.set(`${oldPath} -> ${newPath}`, values)
+  }
+  return stats
+}
+
 export async function discoverRevisionComparison(repository: string, baseRef: string, targetRef: string): Promise<RevisionComparison> {
   const base = resolveRevision(repository, baseRef)
   const target = resolveRevision(repository, targetRef)
   const output = git(repository, ['diff', '--name-status', '-z', '-M', base, target, '--'])
-  return { base, target, files: parseChangedFiles(output) }
+  const stats = parseLineStats(git(repository, ['diff', '--numstat', '-z', '-M', base, target, '--']))
+  const files = parseChangedFiles(output).map((file) => ({
+    ...file,
+    ...(stats.get(file.id) ?? { linesAdded: 0, linesDeleted: 0 }),
+  }))
+  return { base, target, files }
 }

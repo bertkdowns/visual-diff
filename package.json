@@ -23,6 +23,7 @@
   },
   "dependencies": {
     "@dagrejs/dagre": "^3.0.0",
+    "@git-diff-view/react": "^0.1.7",
     "@xyflow/react": "^12.11.2",
     "commander": "^15.0.0",
     "open": "^11.0.0",

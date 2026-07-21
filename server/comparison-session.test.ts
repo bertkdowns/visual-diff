@@ -10,7 +10,7 @@ const revisions: RevisionComparison = {
 
 describe('comparison session', () => {
   it('compares a file lazily and caches the result', async () => {
-    const comparison: FileComparison = { kind: 'unsupported', file: revisions.files[0], message: 'fixture' }
+    const comparison: FileComparison = { kind: 'binary', file: revisions.files[0], message: 'fixture' }
     const compareFile = vi.fn(async () => comparison)
     const session = createComparisonSession(revisions, compareFile)
 
