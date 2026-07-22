@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ChangedFile } from './model.ts'
-import { buildChangedStructure, folderExpansionChain, folderIdsInSubtree } from './changed-structure.ts'
+import { buildChangedStructure, buildChangedStructureTree, folderExpansionChain, folderIdsInSubtree } from './changed-structure.ts'
 
 const files: ChangedFile[] = [
   { id: 'README.md', status: 'modified', oldPath: 'README.md', newPath: 'README.md', supported: false, linesAdded: 2, linesDeleted: 1 },
@@ -41,5 +41,17 @@ describe('buildChangedStructure', () => {
 
     expect(folderExpansionChain(chainFiles, 'src')).toEqual(['folder:src', 'folder:src/lib', 'folder:src/lib/deep'])
     expect(folderExpansionChain(files, 'src')).toEqual(['folder:src'])
+  })
+
+  it('builds a nested tree from the same repository information', () => {
+    const tree = buildChangedStructureTree(files)
+
+    expect(tree[0]).toMatchObject({
+      id: 'folder:', changedFileCount: 3, linesAdded: 10, linesDeleted: 2,
+      children: [
+        { id: 'folder:src', children: [{ id: 'folder:src/lib', children: [{ id: 'file:src/lib/parser.py' }] }, { id: 'file:src/app.ts' }] },
+        { id: 'file:README.md' },
+      ],
+    })
   })
 })

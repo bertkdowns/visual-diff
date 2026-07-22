@@ -1,17 +1,21 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from './App.tsx'
 import type { FileComparison, GraphComparison, RevisionComparison } from './model.ts'
+
+const { flowRenderCounts } = vi.hoisted(() => ({ flowRenderCounts: new Map<string, number>() }))
 
 vi.mock('@xyflow/react', () => ({
   Background: () => null,
   Controls: () => null,
   MiniMap: () => null,
-  ReactFlow: ({ nodes, children, viewport, onNodeMouseEnter, onNodeContextMenu, onNodeClick }: { nodes: Array<{ id: string; data: { label: React.ReactNode } }>; children: React.ReactNode; viewport?: { y: number }; onNodeMouseEnter?: (event: React.MouseEvent, node: unknown) => void; onNodeContextMenu?: (event: React.MouseEvent, node: unknown) => void; onNodeClick?: (event: React.MouseEvent, node: unknown) => void }) => (
-    <div data-testid="flow" data-viewport-y={viewport?.y}>{nodes.map((node) => <div data-node-id={node.id} onClick={(event) => onNodeClick?.(event, node)} onMouseEnter={(event) => onNodeMouseEnter?.(event, node)} onContextMenu={(event) => onNodeContextMenu?.(event, node)} key={node.id}>{node.data.label}</div>)}{children}</div>
-  ),
+  ReactFlow: ({ nodes, children, viewport, onMove, onNodeMouseEnter, onNodeContextMenu, onNodeClick }: { nodes: Array<{ id: string; data: { label: React.ReactNode } }>; children: React.ReactNode; viewport?: { x: number; y: number; zoom?: number }; onMove?: (event: null, viewport: { x: number; y: number; zoom: number }) => void; onNodeMouseEnter?: (event: React.MouseEvent, node: unknown) => void; onNodeContextMenu?: (event: React.MouseEvent, node: unknown) => void; onNodeClick?: (event: React.MouseEvent, node: unknown) => void }) => {
+    const kind = nodes[0]?.id.startsWith('base:') ? 'base' : nodes[0]?.id.startsWith('target:') ? 'target' : 'folder'
+    flowRenderCounts.set(kind, (flowRenderCounts.get(kind) ?? 0) + 1)
+    return <div data-testid="flow" data-flow-kind={kind} data-viewport-x={viewport?.x} data-viewport-y={viewport?.y} onPointerMove={() => onMove?.(null, { x: 12, y: 8, zoom: viewport?.zoom ?? 0.8 })}>{nodes.map((node) => <div data-node-id={node.id} onClick={(event) => onNodeClick?.(event, node)} onMouseEnter={(event) => onNodeMouseEnter?.(event, node)} onContextMenu={(event) => onNodeContextMenu?.(event, node)} key={node.id}>{node.data.label}</div>)}{children}</div>
+  },
 }))
 
 vi.mock('@git-diff-view/react', () => ({
@@ -22,12 +26,13 @@ vi.mock('@git-diff-view/react', () => ({
 const summary: RevisionComparison = {
   base: 'base-sha',
   target: 'target-sha',
-  files: [{ id: 'app.ts', status: 'modified', oldPath: 'app.ts', newPath: 'app.ts', supported: true }],
+  files: [{ id: 'app.ts', status: 'modified', oldPath: 'app.ts', newPath: 'app.ts', supported: true, linesAdded: 3, linesDeleted: 1 }],
 }
 
 const comparison: GraphComparison = {
   kind: 'graph',
   file: summary.files[0],
+  hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ['-return 1', '+return 2'] }],
   base: {
     revision: 'base-sha', path: 'app.ts', absent: false, warning: null, errors: [], content: 'return 1\n',
     nodes: [
@@ -47,6 +52,7 @@ const comparison: GraphComparison = {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  flowRenderCounts.clear()
 })
 
 describe('Syntax Diff browser', () => {
@@ -66,6 +72,60 @@ describe('Syntax Diff browser', () => {
     expect(screen.getByText('TARGET')).toBeInTheDocument()
   })
 
+  it('switches folder and file views independently between flow and tree renderers', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => ({
+      ok: true,
+      json: async () => String(input).startsWith('/api/file') ? comparison : summary,
+    })))
+    render(<App />)
+    await screen.findByText('1 changed file')
+
+    const folderToggle = screen.getByRole('group', { name: 'Folder view style' })
+    const fileToggle = await screen.findByRole('group', { name: 'File view style' })
+    fireEvent.click(within(folderToggle).getByRole('button', { name: 'Tree' }))
+
+    expect(within(folderToggle).getByRole('button', { name: 'Tree' })).toHaveAttribute('aria-pressed', 'true')
+    expect(await screen.findByRole('tree', { name: 'Changed file and folder tree' })).toBeInTheDocument()
+    expect(screen.queryByRole('tree', { name: 'BASE declaration tree for app.ts' })).not.toBeInTheDocument()
+    expect(screen.getAllByTestId('flow')).toHaveLength(2)
+
+    fireEvent.click(within(fileToggle).getByRole('button', { name: 'Tree' }))
+    expect(await screen.findByRole('tree', { name: 'BASE declaration tree for app.ts' })).toBeInTheDocument()
+    expect(await screen.findByRole('tree', { name: 'TARGET declaration tree for app.ts' })).toBeInTheDocument()
+    expect(screen.getAllByText('greet')).toHaveLength(2)
+    expect(screen.getByText('modified')).toBeInTheDocument()
+    expect(screen.getAllByText('+3').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('-1').length).toBeGreaterThan(0)
+
+    fireEvent.click(within(folderToggle).getByRole('button', { name: 'Flow' }))
+    expect(screen.queryByRole('tree', { name: 'Changed file and folder tree' })).not.toBeInTheDocument()
+    expect(screen.getByRole('tree', { name: 'BASE declaration tree for app.ts' })).toBeInTheDocument()
+    expect(screen.getAllByTestId('flow')).toHaveLength(1)
+
+    fireEvent.click(within(fileToggle).getByRole('button', { name: 'Flow' }))
+    expect(screen.getAllByTestId('flow')).toHaveLength(3)
+  })
+
+  it('switches the right workspace from structure to the complete raw file diff', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => ({
+      ok: true,
+      json: async () => String(input).startsWith('/api/file') ? comparison : summary,
+    })))
+    render(<App />)
+    await screen.findByText('1 changed file')
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Diff' }))
+
+    expect(screen.getByRole('button', { name: 'Diff' })).toHaveAttribute('aria-pressed', 'true')
+    expect(await screen.findByRole('region', { name: 'Raw file diff' })).toBeInTheDocument()
+    expect(await screen.findByTestId('git-diff-view')).toHaveTextContent('return 1')
+    expect(screen.getByTestId('git-diff-view')).toHaveTextContent('return 2')
+    expect(screen.queryByRole('region', { name: 'BASE syntax snapshot' })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Structure' }))
+    expect(await screen.findByRole('region', { name: 'BASE syntax snapshot' })).toBeInTheDocument()
+  })
+
   it('does not move either viewport when a corresponding node is hovered', async () => {
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => ({
       ok: true,
@@ -77,6 +137,20 @@ describe('Syntax Diff browser', () => {
     fireEvent.mouseEnter(labels[0].closest('[data-node-id]')!)
 
     expect(screen.getAllByTestId('flow').map((flow) => flow.dataset.viewportY).filter(Boolean)).toEqual(['0', '0'])
+  })
+
+  it('does not rerender the folder flow while a file canvas is panned', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => ({
+      ok: true,
+      json: async () => String(input).startsWith('/api/file') ? comparison : summary,
+    })))
+    render(<App />)
+    await screen.findAllByText('greet')
+    flowRenderCounts.clear()
+
+    fireEvent.pointerMove(document.querySelector('[data-flow-kind="base"]')!)
+
+    expect(flowRenderCounts.get('folder') ?? 0).toBe(0)
   })
 
   it('resizes the changed-file sidebar with the keyboard', async () => {
@@ -92,7 +166,7 @@ describe('Syntax Diff browser', () => {
     expect(container.querySelector<HTMLElement>('.app-shell')?.style.getPropertyValue('--sidebar-width')).toBe('266px')
   })
 
-  it('allocates 60% to the structure viewer and 80% to the diff viewer when focused', async () => {
+  it('expands a focused viewer to half the width only when it is smaller', async () => {
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => ({
       ok: true,
       json: async () => String(input).startsWith('/api/file') ? comparison : summary,
@@ -102,10 +176,32 @@ describe('Syntax Diff browser', () => {
     const shell = container.querySelector<HTMLElement>('.app-shell')!
 
     fireEvent.click(screen.getByRole('region', { name: 'Changed file and folder graph' }))
-    expect(shell.style.getPropertyValue('--sidebar-width')).toBe('614.4px')
+    expect(shell.style.getPropertyValue('--sidebar-width')).toBe('512px')
 
+    fireEvent.keyDown(screen.getByRole('separator', { name: 'Resize changed structure graph' }), { key: 'ArrowRight' })
+    expect(shell.style.getPropertyValue('--sidebar-width')).toBe('528px')
     fireEvent.click(container.querySelector('.workspace')!)
-    expect(shell.style.getPropertyValue('--sidebar-width')).toBe('204.8px')
+    expect(shell.style.getPropertyValue('--sidebar-width')).toBe('512px')
+  })
+
+  it('focuses either viewer when a drag starts inside it', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => ({
+      ok: true,
+      json: async () => String(input).startsWith('/api/file') ? comparison : summary,
+    })))
+    const { container } = render(<App />)
+    await screen.findByText('1 changed file')
+    const shell = container.querySelector<HTMLElement>('.app-shell')!
+
+    fireEvent.pointerDown(screen.getByRole('region', { name: 'Changed file and folder graph' }), { pointerId: 1, clientX: 100 })
+    fireEvent.pointerMove(screen.getByRole('region', { name: 'Changed file and folder graph' }), { pointerId: 1, clientX: 140 })
+    expect(shell.style.getPropertyValue('--sidebar-width')).toBe('512px')
+    screen.getAllByTestId('flow').slice(-2).forEach((flow) => expect(Number(flow.dataset.viewportX)).toBeCloseTo(-65.5))
+
+    fireEvent.pointerDown(container.querySelector('.workspace')!, { pointerId: 2, clientX: 800 })
+    fireEvent.pointerMove(container.querySelector('.workspace')!, { pointerId: 2, clientX: 760 })
+    expect(shell.style.getPropertyValue('--sidebar-width')).toBe('512px')
+    screen.getAllByTestId('flow').slice(-2).forEach((flow) => expect(Number(flow.dataset.viewportX)).toBeCloseTo(-65.5))
   })
 
   it('keeps repository navigation visible when one file comparison fails', async () => {
@@ -144,6 +240,11 @@ describe('Syntax Diff browser', () => {
     fireEvent.contextMenu(document.querySelector('[data-node-id="folder:src"]')!)
     fireEvent.click(screen.getByRole('menuitem', { name: 'Collapse all' }))
     expect(document.querySelector('[data-node-id="file:src/lib/b.py"]')).not.toBeInTheDocument()
+
+    fireEvent.click(within(screen.getByRole('group', { name: 'Folder view style' })).getByRole('button', { name: 'Tree' }))
+    await screen.findByRole('tree', { name: 'Changed file and folder tree' })
+    fireEvent.pointerDown(screen.getByTitle('src'), { pointerId: 3 })
+    expect(await screen.findByTitle('src/a.ts')).toBeInTheDocument()
   })
 
   it('opens a side-by-side Git hunk when a changed declaration is clicked', async () => {
@@ -167,6 +268,12 @@ describe('Syntax Diff browser', () => {
     expect(screen.getByTestId('git-diff-view')).toHaveTextContent('return 2')
     expect(screen.getByText('Base')).toBeInTheDocument()
     expect(screen.getByText('Target')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close source diff' }))
+    fireEvent.click(within(await screen.findByRole('group', { name: 'File view style' })).getByRole('button', { name: 'Tree' }))
+    const baseTree = await screen.findByRole('tree', { name: 'BASE declaration tree for app.ts' })
+    fireEvent.click(within(baseTree).getByText('calculate').closest('.arborist-row')!)
+    expect(screen.getByRole('dialog', { name: 'Changes to calculate' })).toBeInTheDocument()
   })
 
   it('renders unsupported text files with the Git diff viewer', async () => {

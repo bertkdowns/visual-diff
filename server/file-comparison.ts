@@ -83,7 +83,7 @@ function projectedKind(node: SyntaxNode) {
 function parseSnapshot(source: string, config: LanguageConfig, side: 'base' | 'target') {
   const parser = new Parser()
   parser.setLanguage(config.language)
-  const tree = parser.parse(source)
+  const tree = parser.parse(source, undefined, { bufferSize: Math.max(32 * 1024, Buffer.byteLength(source) + 1) })
   const rootFingerprint = fingerprint(tree.rootNode, config.id)
   const declarations: ParsedDeclaration[] = []
   const errors: Array<{ startLine: number; endLine: number }> = []
@@ -264,6 +264,6 @@ export function createFileComparator(source: RevisionSource, limits = { bytes: 1
     const nodes = classifySnapshots(baseParsed.declarations, targetParsed.declarations, hunks)
     const base: SyntaxSnapshot = { revision: baseRevision, path: file.oldPath, absent: !file.oldPath, warning: baseParsed.hasError ? 'Tree-sitter recovered from syntax errors in this snapshot.' : null, errors: baseParsed.errors, content: baseContent, nodes: nodes.base }
     const target: SyntaxSnapshot = { revision: targetRevision, path: file.newPath, absent: !file.newPath, warning: targetParsed.hasError ? 'Tree-sitter recovered from syntax errors in this snapshot.' : null, errors: targetParsed.errors, content: targetContent, nodes: nodes.target }
-    return { kind: 'graph', file, base, target }
+    return { kind: 'graph', file, hunks, base, target }
   }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react'
 import {
   Background,
   Controls,
@@ -13,7 +13,7 @@ import './App.css'
 import { ChangedStructureGraph } from './ChangedStructureGraph'
 import { SourceDiffDialog } from './SourceDiffDialog'
 import { LazyGitDiffViewer } from './LazyGitDiffViewer'
-import { declarationExpansionChain, declarationIdsInSubtree } from './declaration-visibility'
+import { declarationExpansionChain, declarationIdsInSubtree, visibleDeclarations } from './declaration-visibility'
 import type { ChangeKind, DeclarationNode, FileComparison, RevisionComparison, SyntaxSnapshot } from './model'
 
 const changeColor: Record<ChangeKind, string> = {
@@ -22,31 +22,13 @@ const changeColor: Record<ChangeKind, string> = {
   unchanged: '#71879a',
 }
 const changeSymbol: Record<ChangeKind, string> = { added: '+', removed: '-', unchanged: '=' }
+const DeclarationTree = lazy(() => import('./DeclarationTree'))
 
 type PositionedNode = Node<{ label: React.ReactNode; declaration: DeclarationNode }>
 
 function paneGraph(snapshot: SyntaxSnapshot, expanded: Set<string>) {
   const byId = new Map(snapshot.nodes.map((node) => [node.id, node]))
-  const relevant = new Set<string>()
-  for (const node of snapshot.nodes) {
-    if (node.kind !== 'file' && node.change === 'unchanged' && !node.relocated) continue
-    let current: DeclarationNode | undefined = node
-    while (current) {
-      relevant.add(current.id)
-      current = current.parentId ? byId.get(current.parentId) : undefined
-    }
-  }
-  const hidden = new Set<string>()
-  for (const node of snapshot.nodes.filter((candidate) => relevant.has(candidate.id))) {
-    let parentId = node.parentId
-    while (parentId) {
-      const parent = byId.get(parentId)
-      if (parent?.collapsed && !expanded.has(parent.id)) hidden.add(node.id)
-      parentId = parent?.parentId ?? null
-    }
-  }
-
-  const visible = snapshot.nodes.filter((node) => relevant.has(node.id) && !hidden.has(node.id))
+  const visible = visibleDeclarations(snapshot.nodes, expanded)
   const nodes: PositionedNode[] = visible.map((declaration, index) => {
     let depth = 0
     let parentId = declaration.parentId
@@ -57,7 +39,7 @@ function paneGraph(snapshot: SyntaxSnapshot, expanded: Set<string>) {
     const muted = declaration.emphasis === 'context'
     return {
       id: declaration.id,
-      position: { x: 28 + depth * 210, y: 28 + index * 102 },
+      position: { x: 22 + depth * 196, y: 20 + index * 76 },
       data: {
         declaration,
         label: (
@@ -98,11 +80,14 @@ function syncViewport(viewport: Viewport, sourceNodes: PositionedNode[], targetN
   return { ...viewport, y: viewport.y + (anchor.position.y - counterpart.position.y) * viewport.zoom }
 }
 
-function SnapshotPane({ title, snapshot, graph, viewport, onViewport, onFocus, onSelect, onInspect, onToggle }: {
+function SnapshotPane({ title, snapshot, graph, viewport, viewMode, expanded, focused, onViewport, onFocus, onSelect, onInspect, onToggle }: {
   title: string
   snapshot: SyntaxSnapshot
   graph: ReturnType<typeof paneGraph>
   viewport: Viewport
+  viewMode: 'flow' | 'tree'
+  expanded: Set<string>
+  focused: DeclarationNode | null
   onViewport: (viewport: Viewport) => void
   onFocus: (node: DeclarationNode | null) => void
   onSelect: (node: DeclarationNode) => void
@@ -123,7 +108,9 @@ function SnapshotPane({ title, snapshot, graph, viewport, onViewport, onFocus, o
         <span>{title}</span><code>{snapshot.path ?? 'file absent'}</code>
         {snapshot.warning && <strong role="alert" title={snapshot.errors.map((error) => `L${error.startLine}-${error.endLine}`).join(', ')}>Parse warning</strong>}
       </div>
-      {snapshot.absent ? <div className="empty-pane">File absent at this revision</div> : (
+      {snapshot.absent ? <div className="empty-pane">File absent at this revision</div> : viewMode === 'tree' ? (
+        <Suspense fallback={<div className="tree-loading">Loading tree view…</div>}><DeclarationTree title={title} snapshot={snapshot} expanded={expanded} focused={focused} onFocus={onFocus} onSelect={onSelect} onInspect={onInspect} onToggle={onToggle} /></Suspense>
+      ) : (
         <ReactFlow
           nodes={graph.nodes}
           edges={graph.edges}
@@ -155,9 +142,22 @@ function App() {
   const [targetViewport, setTargetViewport] = useState<Viewport>({ x: 0, y: 0, zoom: 0.8 })
   const [focused, setFocused] = useState<DeclarationNode | null>(null)
   const [showAllLinks, setShowAllLinks] = useState(false)
+  const [folderViewMode, setFolderViewMode] = useState<'flow' | 'tree'>('flow')
+  const [fileViewMode, setFileViewMode] = useState<'flow' | 'tree'>('flow')
+  const [workspaceMode, setWorkspaceMode] = useState<'structure' | 'diff'>('structure')
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [sidebarWidth, setSidebarWidth] = useState(250)
   const [inspectedDeclaration, setInspectedDeclaration] = useState<DeclarationNode | null>(null)
+  const previousSidebarWidth = useRef(sidebarWidth)
+
+  useLayoutEffect(() => {
+    const widthDelta = sidebarWidth - previousSidebarWidth.current
+    previousSidebarWidth.current = sidebarWidth
+    if (widthDelta === 0 || window.innerWidth <= 800) return
+    const viewportOffset = -widthDelta / 4
+    setBaseViewport((viewport) => ({ ...viewport, x: viewport.x + viewportOffset }))
+    setTargetViewport((viewport) => ({ ...viewport, x: viewport.x + viewportOffset }))
+  }, [sidebarWidth])
 
   useEffect(() => {
     fetch('/api/session')
@@ -228,6 +228,16 @@ function App() {
     else setSidebarWidth((width) => Math.min(window.innerWidth * 0.8, Math.max(180, width + (event.key === 'ArrowRight' ? 16 : -16))))
   }
 
+  function focusSidebar(target: EventTarget | null) {
+    if (!(target as Element).closest('.sidebar-resizer')) {
+      setSidebarWidth((width) => Math.max(width, window.innerWidth * 0.5))
+    }
+  }
+
+  function focusWorkspace() {
+    setSidebarWidth((width) => Math.min(width, window.innerWidth * 0.5))
+  }
+
   function moveBase(next: Viewport) {
     setBaseViewport(next)
     setTargetViewport(syncViewport(next, baseGraph.nodes, targetGraph.nodes))
@@ -274,10 +284,15 @@ function App() {
         <div className="revision-pair"><code>{summary.base.slice(0, 10)}</code><span>to</span><code>{summary.target.slice(0, 10)}</code></div>
         <div className="legend"><span><i className="added" />+ added</span><span><i className="removed" />- removed</span><span><i className="unchanged" />= unchanged</span></div>
       </header>
-      <div className="sidebar" onClickCapture={(event) => {
-        if (!(event.target as Element).closest('.sidebar-resizer')) setSidebarWidth((width) => Math.max(width, window.innerWidth * 0.6))
-      }}>
-        <ChangedStructureGraph files={summary.files} selectedId={selectedId} onSelectFile={setSelectedId} />
+      <div className="sidebar" onPointerDownCapture={(event) => focusSidebar(event.target)} onClickCapture={(event) => focusSidebar(event.target)}>
+        <div className="sidebar-tools">
+          <span>Folders</span>
+          <div className="view-toggle" role="group" aria-label="Folder view style">
+            <button type="button" aria-pressed={folderViewMode === 'flow'} onPointerDown={() => setFolderViewMode('flow')} onClick={() => setFolderViewMode('flow')}>Flow</button>
+            <button type="button" aria-pressed={folderViewMode === 'tree'} onPointerDown={() => setFolderViewMode('tree')} onClick={() => setFolderViewMode('tree')}>Tree</button>
+          </div>
+        </div>
+        <ChangedStructureGraph files={summary.files} selectedId={selectedId} sidebarWidth={sidebarWidth} viewMode={folderViewMode} onSelectFile={setSelectedId} />
         <div
           className="sidebar-resizer"
           role="separator"
@@ -293,19 +308,34 @@ function App() {
           onKeyDown={handleResizeKey}
         />
       </div>
-      <section className="workspace" onClickCapture={() => setSidebarWidth((width) => Math.min(width, Math.max(180, window.innerWidth * 0.2)))}>
+      <section className="workspace" onPointerDownCapture={focusWorkspace} onClickCapture={focusWorkspace}>
         <div className="workspace-tools">
-          <span>{comparison ? `${linkCount} exact correspondences` : 'Parsing selected file…'}</span>
-          <button type="button" aria-pressed={showAllLinks} onClick={() => setShowAllLinks((value) => !value)}>All links</button>
+          <span>{comparison?.kind === 'graph' && workspaceMode === 'structure' ? `${linkCount} exact correspondences` : comparison ? 'Raw file diff' : 'Parsing selected file…'}</span>
+          <div className="workspace-actions">
+            {comparison?.kind === 'graph' && <div className="view-toggle" role="group" aria-label="Workspace content">
+              <button type="button" aria-pressed={workspaceMode === 'structure'} onPointerDown={() => setWorkspaceMode('structure')} onClick={() => setWorkspaceMode('structure')}>Structure</button>
+              <button type="button" aria-pressed={workspaceMode === 'diff'} onPointerDown={() => setWorkspaceMode('diff')} onClick={() => setWorkspaceMode('diff')}>Diff</button>
+            </div>}
+            {comparison?.kind === 'graph' && workspaceMode === 'structure' && <div className="view-toggle" role="group" aria-label="File view style">
+              <button type="button" aria-pressed={fileViewMode === 'flow'} onPointerDown={() => setFileViewMode('flow')} onClick={() => setFileViewMode('flow')}>Flow</button>
+              <button type="button" aria-pressed={fileViewMode === 'tree'} onPointerDown={() => setFileViewMode('tree')} onClick={() => setFileViewMode('tree')}>Tree</button>
+            </div>}
+            {comparison?.kind === 'graph' && workspaceMode === 'structure' && fileViewMode === 'flow' && <button type="button" aria-pressed={showAllLinks} onClick={() => setShowAllLinks((value) => !value)}>All links</button>}
+          </div>
         </div>
         {comparisonError && <div className="viewport-error" role="alert"><h2>Could not compare this file</h2><p>{comparisonError}</p><small>Select another changed file to continue.</small></div>}
         {comparison?.kind === 'sourceDiff' && <section className="source-diff-viewport" aria-label="File source diff"><LazyGitDiffViewer oldFile={comparison.oldFile} newFile={comparison.newFile} hunks={comparison.hunks} /></section>}
+        {comparison?.kind === 'graph' && workspaceMode === 'diff' && <section className="source-diff-viewport" aria-label="Raw file diff"><LazyGitDiffViewer
+          oldFile={comparison.base.path ? { fileName: comparison.base.path, content: comparison.base.content } : null}
+          newFile={comparison.target.path ? { fileName: comparison.target.path, content: comparison.target.content } : null}
+          hunks={comparison.hunks}
+        /></section>}
         {comparison && comparison.kind !== 'graph' && comparison.kind !== 'sourceDiff' && <div className="fallback"><h2>{comparison.kind}</h2><p>{comparison.message}</p>{comparison.kind === 'tooLarge' && <pre>{comparison.hunks.flatMap((hunk) => hunk.lines).slice(0, 80).join('\n')}</pre>}</div>}
-        {comparison?.kind === 'graph' && (
+        {comparison?.kind === 'graph' && workspaceMode === 'structure' && (
           <div className="linked-view">
-            <SnapshotPane title="BASE" snapshot={comparison.base} graph={baseGraph} viewport={baseViewport} onViewport={moveBase} onFocus={setFocused} onSelect={selectDeclaration} onInspect={setInspectedDeclaration} onToggle={toggleNode} />
-            <SnapshotPane title="TARGET" snapshot={comparison.target} graph={targetGraph} viewport={targetViewport} onViewport={moveTarget} onFocus={setFocused} onSelect={selectDeclaration} onInspect={setInspectedDeclaration} onToggle={toggleNode} />
-            {correspondenceLines.length > 0 && <svg className="correspondence-overlay" aria-label="Visible node correspondences">
+            <SnapshotPane title="BASE" snapshot={comparison.base} graph={baseGraph} viewport={baseViewport} viewMode={fileViewMode} expanded={expanded} focused={focused} onViewport={moveBase} onFocus={setFocused} onSelect={selectDeclaration} onInspect={setInspectedDeclaration} onToggle={toggleNode} />
+            <SnapshotPane title="TARGET" snapshot={comparison.target} graph={targetGraph} viewport={targetViewport} viewMode={fileViewMode} expanded={expanded} focused={focused} onViewport={moveTarget} onFocus={setFocused} onSelect={selectDeclaration} onInspect={setInspectedDeclaration} onToggle={toggleNode} />
+            {fileViewMode === 'flow' && correspondenceLines.length > 0 && <svg className="correspondence-overlay" aria-label="Visible node correspondences">
               {correspondenceLines.map((line) => <line key={line.id} x1="49%" x2="51%" y1={line.baseY} y2={line.targetY} />)}
             </svg>}
           </div>

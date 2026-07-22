@@ -58,6 +58,7 @@ export type SourceFile = { fileName: string; content: string }
 export type GraphComparison = {
   kind: 'graph'
   file: ChangedFile
+  hunks: SourceHunk[]
   base: SyntaxSnapshot
   target: SyntaxSnapshot
 }

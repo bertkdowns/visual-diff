@@ -127,6 +127,17 @@ describe('compareFile', () => {
     expect(result.target.nodes.some((node) => node.kind === 'lexical_declaration' || node.kind === 'variable_declarator')).toBe(false)
   })
 
+  it('parses supported files larger than Tree-sitter default input buffer', async () => {
+    const target = `// ${'x'.repeat(33_000)}\nexport function answer() { return 42 }\n`
+    const compareFile = createFileComparator(source('', target))
+
+    const result = await compareFile(file, 'base', 'target')
+
+    expect(result.kind).toBe('graph')
+    if (result.kind !== 'graph') return
+    expect(result.target.nodes.find((node) => node.label === 'answer')).toMatchObject({ change: 'added' })
+  })
+
   it('returns a source diff for unsupported text files', async () => {
     const markdown: ChangedFile = {
       id: 'README.md', status: 'modified', oldPath: 'README.md', newPath: 'README.md', supported: false,

@@ -15,6 +15,8 @@ export type ChangedStructureNode = {
   status: FileStatus | null
 }
 
+export type ChangedStructureTreeNode = ChangedStructureNode & { children: ChangedStructureTreeNode[] }
+
 type MutableNode = ChangedStructureNode & { children: string[] }
 
 function folderChildren(files: ChangedFile[]) {
@@ -123,4 +125,18 @@ export function buildChangedStructure(files: ChangedFile[], expandedFolders: Set
   }
   visit('folder:')
   return visible
+}
+
+export function buildChangedStructureTree(files: ChangedFile[]) {
+  const flat = buildChangedStructure(files, new Set(folderIdsInSubtree(files, '')))
+  const byId = new Map<string, ChangedStructureTreeNode>()
+  flat.forEach((node) => byId.set(node.id, { ...node, children: [] }))
+  const roots: ChangedStructureTreeNode[] = []
+  flat.forEach((node) => {
+    const item = byId.get(node.id)!
+    const parent = node.parentId ? byId.get(node.parentId) : null
+    if (parent) parent.children.push(item)
+    else roots.push(item)
+  })
+  return roots
 }
