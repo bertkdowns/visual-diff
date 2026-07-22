@@ -30,6 +30,8 @@ describe('discoverRevisionComparison', () => {
     expect(result).toEqual({
       base,
       target,
+      baseLabel: 'HEAD~1',
+      targetLabel: 'HEAD',
       files: [
         { id: 'app.ts', status: 'modified', oldPath: 'app.ts', newPath: 'app.ts', supported: true, linesAdded: 1, linesDeleted: 1 },
         { id: 'notes.md', status: 'modified', oldPath: 'notes.md', newPath: 'notes.md', supported: false, linesAdded: 1, linesDeleted: 1 },

@@ -5,6 +5,8 @@ import { createComparisonSession } from './comparison-session.ts'
 const revisions: RevisionComparison = {
   base: 'base-sha',
   target: 'target-sha',
+  baseLabel: 'main',
+  targetLabel: 'feature',
   files: [{ id: 'app.ts', status: 'modified', oldPath: 'app.ts', newPath: 'app.ts', supported: true }],
 }
 

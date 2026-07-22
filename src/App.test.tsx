@@ -26,6 +26,8 @@ vi.mock('@git-diff-view/react', () => ({
 const summary: RevisionComparison = {
   base: 'base-sha',
   target: 'target-sha',
+  baseLabel: 'main',
+  targetLabel: 'feature/compact-view',
   files: [{ id: 'app.ts', status: 'modified', oldPath: 'app.ts', newPath: 'app.ts', supported: true, linesAdded: 3, linesDeleted: 1 }],
 }
 
@@ -70,6 +72,7 @@ describe('Syntax Diff browser', () => {
     expect(screen.queryByText('unchangedHelper')).not.toBeInTheDocument()
     expect(screen.getByText('BASE')).toBeInTheDocument()
     expect(screen.getByText('TARGET')).toBeInTheDocument()
+    expect(document.title).toBe('main → feature/compact-view | Syntax Diff')
   })
 
   it('switches folder and file views independently between flow and tree renderers', async () => {

@@ -170,6 +170,13 @@ function App() {
   }, [])
 
   useEffect(() => {
+    if (!summary) return
+    const previousTitle = document.title
+    document.title = `${summary.baseLabel} → ${summary.targetLabel} | Syntax Diff`
+    return () => { document.title = previousTitle }
+  }, [summary])
+
+  useEffect(() => {
     if (!selectedId) return
     const controller = new AbortController()
     setComparison(null)
@@ -281,7 +288,7 @@ function App() {
     <main className="app-shell" style={{ '--sidebar-width': `${sidebarWidth}px` } as CSSProperties}>
       <header className="topbar">
         <div><p>SYNTAX DIFF</p><h1>{summary.files.length} changed {summary.files.length === 1 ? 'file' : 'files'}</h1></div>
-        <div className="revision-pair"><code>{summary.base.slice(0, 10)}</code><span>to</span><code>{summary.target.slice(0, 10)}</code></div>
+        <div className="revision-pair"><code title={summary.base}>{summary.baseLabel}</code><span>to</span><code title={summary.target}>{summary.targetLabel}</code></div>
         <div className="legend"><span><i className="added" />+ added</span><span><i className="removed" />- removed</span><span><i className="unchanged" />= unchanged</span></div>
       </header>
       <div className="sidebar" onPointerDownCapture={(event) => focusSidebar(event.target)} onClickCapture={(event) => focusSidebar(event.target)}>

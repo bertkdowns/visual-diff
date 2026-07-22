@@ -81,5 +81,5 @@ export async function discoverRevisionComparison(repository: string, baseRef: st
     ...file,
     ...(stats.get(file.id) ?? { linesAdded: 0, linesDeleted: 0 }),
   }))
-  return { base, target, files }
+  return { base, target, baseLabel: baseRef, targetLabel: targetRef, files }
 }

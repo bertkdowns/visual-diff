@@ -16,6 +16,8 @@ export type ChangedFile = {
 export type RevisionComparison = {
   base: string
   target: string
+  baseLabel: string
+  targetLabel: string
   files: ChangedFile[]
   initialFileId?: string
 }
